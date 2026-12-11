@@ -81,9 +81,15 @@ export const TIPO_TERMINACION = "gismart.Terminacion"
 /** z fijo, por debajo de las conexiones. */
 export const Z_TERMINACION = 1
 
+/** Un bloque agrupado o libre es una sola fila, más alta que la de un hilo. */
+export function altoFilaPunto(punto: PuntoParseado): number {
+  return punto.presentacion && punto.presentacion !== "hilo" ? 28 : GEOMETRIA_TERMINACION.separacionPuntos
+}
+
 export function altoGrupo(grupo: GrupoParseado): number {
   const g = GEOMETRIA_TERMINACION
-  return g.altoEtiquetaGrupo + grupo.puntos.length * g.separacionPuntos + g.margenGrupoY * 2
+  const filas = grupo.puntos.reduce((total, punto) => total + altoFilaPunto(punto), 0)
+  return g.altoEtiquetaGrupo + filas + g.margenGrupoY * 2
 }
 
 export function altoTerminacion(terminacion: TerminacionParseada): number {
@@ -104,18 +110,17 @@ export function topeGrupo(terminacion: TerminacionParseada, indiceGrupo: number)
 }
 
 /** Coordenada Y (relativa a la terminación) del centro de un punto. */
-function centroPunto(
+export function centroPunto(
   terminacion: TerminacionParseada,
   indiceGrupo: number,
   indicePunto: number,
 ): number {
   const g = GEOMETRIA_TERMINACION
-  return (
-    topeGrupo(terminacion, indiceGrupo) +
-    g.margenGrupoY +
-    g.altoEtiquetaGrupo +
-    (indicePunto + 0.5) * g.separacionPuntos
-  )
+  const puntos = terminacion.grupos[indiceGrupo]?.puntos ?? []
+  let y = topeGrupo(terminacion, indiceGrupo) + g.margenGrupoY + g.altoEtiquetaGrupo
+  for (let i = 0; i < indicePunto; i++) y += altoFilaPunto(puntos[i])
+  const alto = puntos[indicePunto] ? altoFilaPunto(puntos[indicePunto]) : g.separacionPuntos
+  return y + alto / 2
 }
 
 const MARKUP_PUERTO: dia.MarkupJSON = [
@@ -124,6 +129,7 @@ const MARKUP_PUERTO: dia.MarkupJSON = [
   { tagName: "rect", selector: "puntoHebra" },
   { tagName: "circle", selector: "puntoMagnet" },
   { tagName: "text", selector: "puntoNumero" },
+  { tagName: "text", selector: "puntoInsignia" },
   { tagName: "text", selector: "puntoTraza" },
 ]
 
@@ -164,15 +170,20 @@ function puertoPunto(
 ): dia.Element.Port {
   const g = GEOMETRIA_TERMINACION
   const direccion = haciaDentro(terminacion.lado)
+  const bloque = punto.presentacion === "bloque" || punto.presentacion === "libre"
+  const libre = punto.presentacion === "libre"
   const separacion = g.radioPuerto + 3
   // La hebra se dibuja hacia el interior de la terminación y el número queda
   // entre el puerto y el borde. Con traza, la hebra se acorta para dejarle
-  // sitio a la etiqueta a continuación.
-  const largoHebra = traza ? g.largoHebraConTraza : g.largoHebra
-  const xHebra = direccion === -1 ? -(separacion + largoHebra) : separacion
-  const xNumero = direccion === -1 ? separacion + 3 : -(separacion + 3)
+  // sitio a la etiqueta a continuación. Un bloque usa esa misma recta como
+  // píldora: una fila, con la etiqueta y la cantidad adentro.
+  const largoHebra = bloque ? 156 : traza ? g.largoHebraConTraza : g.largoHebra
+  const altoPastilla = bloque ? 18 : 3
+  const xHebra = direccion === -1 ? -(bloque ? 10 : separacion) - largoHebra : bloque ? 10 : separacion
+  const xNumero = bloque ? xHebra + 8 : direccion === -1 ? separacion + 3 : -(separacion + 3)
   const xTraza = direccion === -1 ? xHebra - 6 : xHebra + largoHebra + 6
   const contorno = contornoHilo(punto.color.hex, tema)
+  const cantidad = punto.cantidadHilos && punto.cantidadHilos > 0 ? punto.cantidadHilos : 1
 
   return {
     id: punto.portId,
@@ -189,41 +200,61 @@ function puertoPunto(
       puntoTooltip: { html: descripcionPunto(punto, grupo, vocab, traza) },
       puntoHebra: {
         x: xHebra,
-        y: -1.5,
+        y: bloque ? -altoPastilla / 2 : -1.5,
         width: largoHebra,
-        height: 3,
-        rx: 1.5,
-        ry: 1.5,
+        height: altoPastilla,
+        rx: bloque ? altoPastilla / 2 : 1.5,
+        ry: bloque ? altoPastilla / 2 : 1.5,
         fill: punto.color.hex,
+        fillOpacity: bloque ? (libre ? 0.14 : 0.2) : 1,
         // Solo los hilos que se pierden contra la tarjeta (el blanco en modo
-        // claro, el negro en oscuro) llevan contorno.
-        stroke: contorno ?? "none",
-        strokeWidth: contorno ? 0.75 : 0,
+        // claro, el negro en oscuro) llevan contorno. El bloque lleva el
+        // color del buffer como borde para leerse en claro y en oscuro.
+        stroke: bloque ? punto.color.hex : (contorno ?? "none"),
+        strokeWidth: bloque ? 1.25 : contorno ? 0.75 : 0,
+        strokeDasharray: libre ? "4 3" : "none",
         pointerEvents: "none",
       },
-      puntoMagnet: {
-        r: g.radioPuerto,
-        fill: punto.color.hex,
-        // El anillo del color de la tarjeta separa el punto de su hebra.
-        stroke: contorno ?? tema.superficie,
-        strokeWidth: 1.5,
-        // `magnet` marca el nodo como conectable: es lo que permite arrastrar
-        // una conexión desde el punto.
-        magnet: true,
-        cursor: "crosshair",
-      },
+      puntoMagnet: libre
+        ? { display: "none", magnet: false }
+        : {
+            r: g.radioPuerto,
+            fill: punto.color.hex,
+            // El anillo del color de la tarjeta separa el punto de su hebra.
+            stroke: contorno ?? tema.superficie,
+            strokeWidth: 1.5,
+            // `magnet` marca el nodo como conectable: es lo que permite arrastrar
+            // una conexión desde el punto. En consulta el papel no lo permite.
+            magnet: true,
+            cursor: "default",
+          },
       puntoNumero: {
         x: xNumero,
         y: 0,
-        textAnchor: direccion === -1 ? "start" : "end",
+        textAnchor: bloque ? "start" : direccion === -1 ? "start" : "end",
         textVerticalAnchor: "middle",
-        fontSize: 9,
+        fontSize: bloque ? 8 : 9,
         fontFamily: tema.fuenteMono,
-        fill: tema.textoSuave,
-        text: String(punto.punto),
+        fontWeight: bloque ? 600 : 400,
+        fill: bloque ? tema.texto : tema.textoSuave,
+        text: bloque ? (punto.etiqueta ?? "") : String(punto.punto),
         pointerEvents: "none",
       },
-      puntoTraza: traza
+      puntoInsignia: bloque
+        ? {
+            x: xHebra + largoHebra - 8,
+            y: 0,
+            textAnchor: "end",
+            textVerticalAnchor: "middle",
+            fontSize: 8,
+            fontFamily: tema.fuenteMono,
+            fontWeight: 700,
+            fill: tema.texto,
+            text: `${cantidad}h`,
+            pointerEvents: "none",
+          }
+        : { display: "none" },
+      puntoTraza: traza && !bloque
         ? {
             x: xTraza,
             y: 0,
@@ -406,7 +437,7 @@ function atributosTerminacion(
       fontWeight: 500,
       fill: tema.textoSuave,
       text: `${grupo.etiqueta ?? `${vocab.grupo} ${grupo.numero}`} · ${grupo.color.name} · ${contar(
-        grupo.puntos.length,
+        grupo.totalHilos ?? grupo.puntos.length,
         vocab.punto,
         vocab.puntoPlural,
       )}`,

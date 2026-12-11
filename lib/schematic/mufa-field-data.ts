@@ -1,4 +1,5 @@
 import { fiberColor, fiberColorByName, getColorITU, type FiberColor } from "./fiber-colors"
+import { esEsquemaJointV2, parsearEsquemaJointV2, type EsquemaJointV2 } from "./esquema-joint-v2"
 
 /**
  * Datos de campo de una MUFA, tal como los entrega el backend:
@@ -44,6 +45,14 @@ export type HiloCampoJSON = {
   hilo_id: IdCampo
   numero: number
   color: string
+  /**
+   * Metadatos de `fn_json_esquema_jointjs_v2`. Opcionales: si faltan, vienen
+   * nulos o el puerto es `"HILO"`, el hilo se dibuja como hasta ahora.
+   * `"BUFFER"` y `"LIBRE"` no se dibujan en esta fase.
+   */
+  tipo_puerto?: "HILO" | "BUFFER" | "LIBRE" | null
+  etiqueta?: string | null
+  cantidad_hilos?: number | null
 }
 
 export type BufferCampoJSON = {
@@ -103,6 +112,12 @@ export type ConectividadCampoJSON = {
   atenuacion: number
   origen: ExtremoEmpalmeJSON
   destino: ExtremoEmpalmeJSON
+  /**
+   * Metadatos de la V2. Si faltan o `es_agrupado` no es verdadero, la fusión
+   * sigue el camino individual de siempre.
+   */
+  es_agrupado?: boolean | null
+  cantidad_hilos?: number | null
 }
 
 export type BandejaCampoJSON = {
@@ -164,6 +179,10 @@ export type HiloCampoParseado = {
   bufferId: IdCampo
   numero: number
   color: FiberColor
+  /** `HILO` es una fibra. `BUFFER` es un bloque con puerto. `LIBRE` no se conecta. */
+  tipoPuerto: "HILO" | "BUFFER" | "LIBRE"
+  etiquetaBloque: string | null
+  cantidadHilos: number
 }
 
 export type BufferCampoParseado = {
@@ -226,6 +245,9 @@ export type EmpalmeDirecto = EmpalmeCampoBase & {
   via: "directo"
   /** Orden de la fusión en el JSON, desde 1. */
   numero: number
+  /** Un bloque de hilos en un solo trazo, no una fibra suelta. */
+  agrupado: boolean
+  cantidadHilos: number
 }
 
 /**
@@ -332,6 +354,11 @@ function resolverColor(
   return fiberColor(posicion)
 }
 
+/** Un puerto sin tipo, nulo o `"HILO"` es una fila individual. */
+function esHiloIndividual(hilo: HiloCampoJSON): boolean {
+  return (hilo.tipo_puerto ?? "HILO") === "HILO"
+}
+
 function parsearCable(cable: CableCampoJSON, avisos: string[]): CableCampoParseado {
   if (cable.cable_id == null) throw new ErrorDatosMufaCampo("hay un cable sin `cable_id`")
   if (!cable.Buffers?.length) {
@@ -348,7 +375,13 @@ function parsearCable(cable: CableCampoJSON, avisos: string[]): CableCampoParsea
       )
     }
 
-    const hilos = buffer.hilos.map((hilo) => ({
+    const agrupados = buffer.hilos.length - buffer.hilos.filter(esHiloIndividual).length
+    if (agrupados > 0) {
+      avisos.push(
+        `El buffer ${numero} del cable ${cable.codigo} trae ${agrupados} puerto(s) agrupados; esta fase solo dibuja los hilos individuales.`,
+      )
+    }
+    const hilos = buffer.hilos.filter(esHiloIndividual).map((hilo) => ({
       hiloId: hilo.hilo_id,
       portId: portIdHilo(hilo.hilo_id),
       cableId: id,
@@ -357,6 +390,9 @@ function parsearCable(cable: CableCampoJSON, avisos: string[]): CableCampoParsea
       buffer: numero,
       bufferId: buffer.Buffer_id,
       numero: hilo.numero,
+      tipoPuerto: "HILO" as const,
+      etiquetaBloque: hilo.etiqueta ?? null,
+      cantidadHilos: hilo.cantidad_hilos && hilo.cantidad_hilos > 0 ? hilo.cantidad_hilos : 1,
       color: resolverColor(
         hilo.color,
         hilo.numero,
@@ -365,13 +401,18 @@ function parsearCable(cable: CableCampoJSON, avisos: string[]): CableCampoParsea
       ),
     }))
 
+    if (hilos.length === 0) return null
     return {
       bufferId: buffer.Buffer_id,
       numero,
       color: resolverColor(buffer.color, numero, `${cable.codigo} buffer ${numero}`, avisos),
       hilos,
     } satisfies BufferCampoParseado
-  })
+  }).filter((buffer) => buffer !== null)
+
+  if (buffers.length === 0) {
+    throw new ErrorDatosMufaCampo(`el cable ${cable.codigo} no trae hilos individuales`)
+  }
 
   return {
     id,
@@ -444,6 +485,12 @@ function validarConexion(
   etiqueta: string,
   avisos: string[],
 ): ConexionValidada | undefined {
+  if (conexion.es_agrupado === true) {
+    avisos.push(
+      `${etiqueta} es un paso agrupado (${conexion.cantidad_hilos ?? "?"} hilos); esta fase no lo dibuja.`,
+    )
+    return undefined
+  }
   if (!conexion.origen || !conexion.destino) {
     avisos.push(`${etiqueta} ignorada: no declara origen y destino.`)
     return undefined
@@ -689,6 +736,8 @@ function conectarDirecto(
       atenuacion: validada.atenuacion,
       origen: validada.origen,
       destino: validada.destino,
+      agrupado: false,
+      cantidadHilos: 1,
     })
   })
 
@@ -857,6 +906,12 @@ function ensamblarDivisores(
 
   conexiones.forEach((conexion, posicion) => {
     const etiqueta = etiquetarConexion(conexion, posicion)
+    if (conexion.es_agrupado === true) {
+      avisos.push(
+        `${etiqueta} es un paso agrupado (${conexion.cantidad_hilos ?? "?"} hilos); esta fase no lo dibuja.`,
+      )
+      return
+    }
     const origenDivisor = esPuertoDeDivisor(conexion.origen)
     const destinoDivisor = esPuertoDeDivisor(conexion.destino)
     if (!origenDivisor && !destinoDivisor) {
@@ -936,7 +991,10 @@ function ensamblarDivisores(
  * `can_div_inst` > 0 se dibujan los divisores; si no, las bandejas instaladas
  * (`can_band_inst`) o las fusiones directas.
  */
-export function parseMufaData(json: MufaCampoJSON): MufaCampoParseada {
+export type EsquemaCubiertaJSON = MufaCampoJSON | EsquemaJointV2
+
+export function parseMufaData(json: EsquemaCubiertaJSON): MufaCampoParseada {
+  if (esEsquemaJointV2(json)) return parsearEsquemaJointV2(json)
   if (!json.cables?.length) throw new ErrorDatosMufaCampo("no hay cables declarados")
 
   const avisos: string[] = []

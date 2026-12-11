@@ -4,7 +4,7 @@ import dynamic from "next/dynamic"
 import { Loader2, X } from "lucide-react"
 
 import type { ModoConectividad } from "@/lib/map/conectividad"
-import type { MufaCampoJSON } from "@/lib/schematic/mufa-field-data"
+import type { EsquemaCubiertaJSON } from "@/lib/schematic/mufa-field-data"
 import { Dialog, DialogContent } from "@/components/ui/dialog"
 
 // JointJS depende del DOM al cargarse, por lo que el esquema se importa sólo
@@ -27,7 +27,7 @@ const MufaSchematic = dynamic(
 type Props = {
   open: boolean
   onOpenChange: (open: boolean) => void
-  schema: MufaCampoJSON | null
+  schema: EsquemaCubiertaJSON | null
   /**
    * Para qué se abre el esquema. Va aparte del JSON a propósito: la función de
    * la base genera la conectividad sin saber para qué se va a usar (ver

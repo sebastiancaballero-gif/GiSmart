@@ -1,4 +1,9 @@
-import type { EmpalmeEnDivisor, HiloCampoParseado, MufaCampoParseada } from "./mufa-field-data"
+import type {
+  EmpalmeCampoParseado,
+  EmpalmeEnDivisor,
+  HiloCampoParseado,
+  MufaCampoParseada,
+} from "./mufa-field-data"
 
 /**
  * Recorrido completo de cada fibra por la cubierta, para el panel de empalmes
@@ -12,6 +17,9 @@ export type PuntaRuta = {
   buffer: number
   hilo: number
   color: { nombre: string; hex: string }
+  tipoPuerto: HiloCampoParseado["tipoPuerto"]
+  etiquetaBloque: string | null
+  cantidadHilos: number
 }
 
 type RutaBase = {
@@ -53,6 +61,9 @@ function punta(hilo: HiloCampoParseado): PuntaRuta {
     buffer: hilo.buffer,
     hilo: hilo.numero,
     color: { nombre: hilo.color.name, hex: hilo.color.hex },
+    tipoPuerto: hilo.tipoPuerto,
+    etiquetaBloque: hilo.etiquetaBloque,
+    cantidadHilos: hilo.cantidadHilos,
   }
 }
 
@@ -60,16 +71,23 @@ function sumarDb(...valores: number[]): number {
   return Math.round(valores.reduce((total, valor) => total + valor, 0) * 1000) / 1000
 }
 
+function clavePuertoDivisor(divisorId: string, puertoId: string): string {
+  return `${divisorId}-${puertoId}`
+}
+
+function porNumeroPuerto(a: EmpalmeEnDivisor, b: EmpalmeEnDivisor): number {
+  return a.numeroPuerto - b.numeroPuerto
+}
+
 function rutasDeDivisor(divisorId: string, numero: number, tramos: EmpalmeEnDivisor[]): RutaDivisor[] {
-  const porPuerto = (a: EmpalmeEnDivisor, b: EmpalmeEnDivisor) => a.numeroPuerto - b.numeroPuerto
-  const entradas = tramos.filter((tramo) => tramo.lado === "entrada").sort(porPuerto)
-  const salidas = tramos.filter((tramo) => tramo.lado === "salida").sort(porPuerto)
+  const entradas = tramos.filter((tramo) => tramo.lado === "entrada").sort(porNumeroPuerto)
+  const salidas = tramos.filter((tramo) => tramo.lado === "salida").sort(porNumeroPuerto)
   const entrada = entradas[0] ?? null
 
   if (salidas.length === 0) {
     return entradas.map((tramo) => ({
       tipo: "divisor",
-      clave: `${divisorId}-${tramo.puertoId}`,
+      clave: clavePuertoDivisor(divisorId, tramo.puertoId),
       divisor: numero,
       puertoEntrada: tramo.numeroPuerto,
       puertoSalida: null,
@@ -82,7 +100,7 @@ function rutasDeDivisor(divisorId: string, numero: number, tramos: EmpalmeEnDivi
 
   return salidas.map((salida) => ({
     tipo: "divisor",
-    clave: `${divisorId}-${salida.puertoId}`,
+    clave: clavePuertoDivisor(divisorId, salida.puertoId),
     divisor: numero,
     puertoEntrada: entrada?.numeroPuerto ?? null,
     puertoSalida: salida.numeroPuerto,
@@ -91,6 +109,31 @@ function rutasDeDivisor(divisorId: string, numero: number, tramos: EmpalmeEnDivi
     atenuacion: sumarDb(entrada?.atenuacion ?? 0, salida.atenuacion),
     tipoEmpalme: salida.tipoEmpalme,
   }))
+}
+
+/**
+ * Claves de tarjeta a las que pertenece un tramo dibujado. Una fusión directa
+ * o de bandeja tiene una. La entrada de un divisor se comparte con cada salida,
+ * así que al elegir una tarjeta se encienden la entrada y esa salida juntas.
+ */
+export function clavesRutaDeEmpalme(
+  empalme: EmpalmeCampoParseado,
+  empalmes: EmpalmeCampoParseado[],
+): string[] {
+  if (empalme.via === "directo") return [`directo-${empalme.numero}`]
+  if (empalme.via === "bandeja") return [`${empalme.bandejaId}-${empalme.slot}`]
+
+  const tramos = empalmes.filter(
+    (item): item is EmpalmeEnDivisor => item.via === "divisor" && item.divisorId === empalme.divisorId,
+  )
+  const entradas = tramos.filter((tramo) => tramo.lado === "entrada").sort(porNumeroPuerto)
+  const salidas = tramos.filter((tramo) => tramo.lado === "salida").sort(porNumeroPuerto)
+  if (salidas.length === 0) {
+    return empalme.lado === "entrada" ? [clavePuertoDivisor(empalme.divisorId, empalme.puertoId)] : []
+  }
+  if (empalme.lado === "salida") return [clavePuertoDivisor(empalme.divisorId, empalme.puertoId)]
+  if (entradas[0]?.puertoId !== empalme.puertoId) return []
+  return salidas.map((salida) => clavePuertoDivisor(empalme.divisorId, salida.puertoId))
 }
 
 /** Rutas de la cubierta: primero por divisor, luego por bandeja, luego directas. */
@@ -136,6 +179,9 @@ export function listarRutasEmpalme(mufa: MufaCampoParseada): RutaEmpalme[] {
 }
 
 export function textoPunta(punta: PuntaRuta): string {
+  if (punta.tipoPuerto !== "HILO" && punta.etiquetaBloque) {
+    return `${punta.cable} · ${punta.etiquetaBloque} (${punta.cantidadHilos} hilos)`
+  }
   return `${punta.cable} · Buffer ${punta.buffer} · Hilo ${punta.hilo} (${punta.color.nombre})`
 }
 
@@ -154,6 +200,17 @@ export function tramosDeRuta(ruta: RutaEmpalme): TramoRuta[] {
     ? { etiqueta: "Destino", texto: textoPunta(ruta.destino), color: ruta.destino.color.hex }
     : { etiqueta: "Destino", texto: "Ninguna salida del divisor tiene hilo", color: null }
 
+  if (ruta.tipo === "directa" && (ruta.origen.tipoPuerto === "BUFFER" || ruta.destino.tipoPuerto === "BUFFER")) {
+    return [
+      origen,
+      {
+        etiqueta: "Ruta",
+        texto: `Paso directo agrupado (${ruta.atenuacion.toFixed(2)} dB)`,
+        color: null,
+      },
+      destino,
+    ]
+  }
   if (ruta.tipo !== "divisor") return [origen, destino]
 
   const entrada = ruta.puertoEntrada === null ? "—" : `Entrada ${ruta.puertoEntrada}`

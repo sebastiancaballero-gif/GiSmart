@@ -262,6 +262,42 @@
 }
 
 /*
+ * Corriente de una ruta del esquema. Misma idea que el pulso del login: un
+ * destello claro corre sobre el color del hilo, del origen hacia el destino
+ * (el dashoffset baja). El hueco es corto para que el flujo se lea continuo
+ * en un enlace de unos cientos de píxeles, no como un solo destello por
+ * recorrido entero.
+ */
+.gismart-flujo-corriente {
+  stroke-dasharray: 16 22;
+  animation: gismart-flujo-corriente 1.05s linear infinite;
+}
+
+@keyframes gismart-flujo-corriente {
+  from {
+    stroke-dashoffset: 38;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+/* El resplandor de debajo late, para que la ruta elegida se distinga del resto. */
+.gismart-flujo-brillo {
+  animation: gismart-flujo-brillo 1.4s ease-in-out infinite;
+}
+
+@keyframes gismart-flujo-brillo {
+  0%,
+  100% {
+    stroke-opacity: 0.32;
+  }
+  50% {
+    stroke-opacity: 0.72;
+  }
+}
+
+/*
  * Entrada del login: cada bloque sube y aparece, uno tras otro. El orden lo
  * marca `--retraso` en cada elemento. `backwards` los deja ocultos hasta su
  * turno y, al terminar, no deja nada puesto (ver la nota de `gismart-baja`).
@@ -1069,6 +1105,15 @@
   .gismart-pulso-red {
     animation: none;
     opacity: 0;
+  }
+
+  .gismart-flujo-corriente,
+  .gismart-flujo-brillo {
+    animation: none;
+  }
+
+  .gismart-flujo-corriente {
+    stroke-dasharray: none;
   }
 
   .gismart-entrada {

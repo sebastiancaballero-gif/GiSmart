@@ -3,10 +3,10 @@ import { dia, shapes } from "@joint/core"
 import {
   GEOMETRIA_TERMINACION,
   Terminacion,
-  altoGrupo,
+  altoFilaPunto,
   altoTerminacion,
+  centroPunto,
   crearTerminacion,
-  topeGrupo,
   type TrazaPunto,
 } from "./terminal-shape"
 import { Bandeja, GEOMETRIA_BANDEJA, altoBandeja, crearBandeja } from "./tray-shape"
@@ -19,6 +19,7 @@ import {
 } from "./splitter-shape"
 import type {
   CableCampoParseado,
+  EmpalmeCampoParseado,
   EmpalmeDirecto,
   EmpalmeEnBandeja,
   EmpalmeEnDivisor,
@@ -26,6 +27,7 @@ import type {
   MufaCampoParseada,
 } from "./mufa-field-data"
 import { vocabulario, type TerminacionParseada } from "./network-data"
+import { clavesRutaDeEmpalme } from "./rutas-empalme"
 import { TEMA_CLARO, contornoHilo, type TemaLienzo } from "./tema-lienzo"
 
 /**
@@ -174,12 +176,24 @@ export const EmpalmeCampo = dia.Link.define(
         pointerEvents: "none",
         targetMarker: marcadorDestino(COLOR_BASE, null),
       },
+      // Destello que recorre el enlace. Apagado hasta que una tarjeta lo enciende.
+      flujo: {
+        connection: true,
+        stroke: "#e0f2fe",
+        strokeWidth: 2.15,
+        strokeOpacity: 0,
+        strokeLinejoin: "round",
+        strokeLinecap: "round",
+        fill: "none",
+        pointerEvents: "none",
+      },
     },
   },
   {
     markup: [
       { tagName: "path", selector: "brillo" },
       { tagName: "path", selector: "line" },
+      { tagName: "path", selector: "flujo" },
     ] satisfies dia.MarkupJSON,
   },
 )
@@ -218,6 +232,94 @@ function aplicarEstilo(link: dia.Link, modo: ModoEnrutamiento): void {
 /** Aplica el modo de enrutamiento a todos los enlaces ya dibujados. */
 export function aplicarEnrutamiento(graph: dia.Graph, modo: ModoEnrutamiento): void {
   for (const link of graph.getLinks()) aplicarEstilo(link, modo)
+}
+
+type ReposoFlujo = {
+  lineaAncho: number
+  brilloAncho: number
+  brilloOpacidad: number
+  lineaGuion: string | null
+  brilloGuion: string | null
+}
+
+/** Grosor y punteado de reposo, para devolver el enlace tal cual al apagar la corriente. */
+function recordarReposo(link: dia.Link): void {
+  const guion = (selector: string) => {
+    const valor = link.attr(`${selector}/strokeDasharray`)
+    return typeof valor === "string" && valor.length > 0 && valor !== "none" ? valor : null
+  }
+  const reposo: ReposoFlujo = {
+    lineaAncho: Number(link.attr("line/strokeWidth")) || ESTILO.grosorLinea,
+    brilloAncho: Number(link.attr("brillo/strokeWidth")) || ESTILO.grosorBrillo,
+    brilloOpacidad: Number(link.attr("brillo/strokeOpacity")) || ESTILO.opacidadBrillo,
+    lineaGuion: guion("line"),
+    brilloGuion: guion("brillo"),
+  }
+  link.set("reposoFlujo", reposo)
+}
+
+/**
+ * El destello es claro sobre un hilo oscuro, como en el login, y oscuro sobre
+ * un hilo claro (blanco, amarillo) para que no se pierda en ningún tema.
+ */
+function colorDelPulso(hex: string): string {
+  const valor = /^#?([0-9a-f]{6})$/i.exec(hex.trim())?.[1]
+  if (!valor) return "#e0f2fe"
+  const canal = (inicio: number) => parseInt(valor.slice(inicio, inicio + 2), 16)
+  const luma = (0.2126 * canal(0) + 0.7152 * canal(2) + 0.0722 * canal(4)) / 255
+  return luma > 0.72 ? "#0f172a" : "#e0f2fe"
+}
+
+function ponerGuion(link: dia.Link, selector: "line" | "brillo", guion: string | null): void {
+  if (guion) link.attr(`${selector}/strokeDasharray`, guion)
+  else link.removeAttr(`${selector}/strokeDasharray`)
+}
+
+/**
+ * Enciende la corriente en los tramos de `clave` y la apaga en el resto.
+ * `null` deja todo el esquema en reposo. No mueve nodos ni cambia el router.
+ */
+export function aplicarFlujoCorriente(graph: dia.Graph, clave: string | null): void {
+  for (const link of graph.getLinks()) {
+    if (link.get("type") !== TIPO_EMPALME_CAMPO) continue
+    const claves = link.get("clavesRuta")
+    const activo = typeof clave === "string" && Array.isArray(claves) && claves.includes(clave)
+    const reposo = link.get("reposoFlujo") as ReposoFlujo | undefined
+    const lineaAncho = reposo?.lineaAncho ?? ESTILO.grosorLinea
+    const brilloAncho = reposo?.brilloAncho ?? ESTILO.grosorBrillo
+    const brilloOpacidad = reposo?.brilloOpacidad ?? ESTILO.opacidadBrillo
+
+    if (activo) {
+      const agrupado = lineaAncho >= 4
+      link.attr({
+        line: { strokeWidth: agrupado ? 6 : 3.1 },
+        brillo: {
+          strokeWidth: agrupado ? 16 : 11,
+          strokeOpacity: 0.45,
+          class: "gismart-flujo-brillo",
+        },
+        flujo: {
+          stroke: colorDelPulso(String(link.get("colorHilo") ?? "")),
+          strokeWidth: agrupado ? 3.2 : 2.15,
+          strokeOpacity: 0.95,
+          class: "gismart-flujo-corriente",
+        },
+      })
+      ponerGuion(link, "line", null)
+      ponerGuion(link, "brillo", null)
+      continue
+    }
+
+    link.attr({
+      line: { strokeWidth: lineaAncho },
+      brillo: { strokeWidth: brilloAncho, strokeOpacity: brilloOpacidad },
+      flujo: { strokeOpacity: 0 },
+    })
+    link.removeAttr("brillo/class")
+    link.removeAttr("flujo/class")
+    ponerGuion(link, "line", reposo?.lineaGuion ?? null)
+    ponerGuion(link, "brillo", reposo?.brilloGuion ?? null)
+  }
 }
 
 export const cellNamespaceCampo = {
@@ -317,6 +419,7 @@ function cableATerminacion(cable: CableCampoParseado): TerminacionParseada {
     grupos: cable.buffers.map((buffer) => ({
       numero: buffer.numero,
       color: buffer.color,
+      totalHilos: buffer.hilos.reduce((total, hilo) => total + hilo.cantidadHilos, 0),
       puntos: buffer.hilos.map((hilo) => ({
         portId: hilo.portId,
         terminacionId: cable.id,
@@ -326,6 +429,10 @@ function cableATerminacion(cable: CableCampoParseado): TerminacionParseada {
         grupo: buffer.numero,
         punto: hilo.numero,
         color: hilo.color,
+        etiqueta: hilo.etiquetaBloque ?? undefined,
+        presentacion:
+          hilo.tipoPuerto === "BUFFER" ? ("bloque" as const) : hilo.tipoPuerto === "LIBRE" ? ("libre" as const) : ("hilo" as const),
+        cantidadHilos: hilo.cantidadHilos,
       })),
     })),
     totalPuntos: cable.totalHilos,
@@ -351,9 +458,12 @@ function franjaDeFusionesDirectas(mufa: MufaCampoParseada, posiciones: Posicione
       const indice = cable?.buffers.findIndex((buffer) => buffer.numero === hilo.buffer) ?? -1
       if (!cable || !en || indice < 0) continue
       const terminacion = cableATerminacion(cable)
-      const arriba = en.y + topeGrupo(terminacion, indice)
-      tope = Math.min(tope, arriba)
-      fondo = Math.max(fondo, arriba + altoGrupo(terminacion.grupos[indice]))
+      const indicePunto = cable.buffers[indice].hilos.findIndex((item) => item.portId === hilo.portId)
+      if (indicePunto < 0) continue
+      const centro = en.y + centroPunto(terminacion, indice, indicePunto)
+      const medio = altoFilaPunto(terminacion.grupos[indice].puntos[indicePunto]) / 2
+      tope = Math.min(tope, centro - medio)
+      fondo = Math.max(fondo, centro + medio)
     }
   }
   return Number.isFinite(tope) ? { tope, fondo } : null
@@ -455,7 +565,49 @@ function crearSegmento(
     })
   }
   link.addTo(graph)
+  recordarReposo(link)
   return link
+}
+
+/** Trazo grueso y badge `12h` para un paso que representa varios hilos. */
+function marcarAgrupado(link: dia.Link, cantidad: number, hex: string, tema: TemaLienzo): void {
+  link.attr({
+    line: { strokeWidth: 4.5 },
+    brillo: { strokeWidth: 10, strokeOpacity: 0.28 },
+  })
+  link.appendLabel({
+    markup: [
+      { tagName: "rect", selector: "body" },
+      { tagName: "text", selector: "label" },
+    ],
+    attrs: {
+      label: {
+        text: `${cantidad}h`,
+        fill: tema.texto,
+        fontSize: 10,
+        fontFamily: tema.fuenteMono,
+        fontWeight: 700,
+        textAnchor: "middle",
+        textVerticalAnchor: "middle",
+        pointerEvents: "none",
+      },
+      body: {
+        ref: "label",
+        refWidth: 12,
+        refHeight: 8,
+        refX: -6,
+        refY: -4,
+        rx: 8,
+        ry: 8,
+        fill: tema.superficie,
+        stroke: hex,
+        strokeWidth: 1,
+        pointerEvents: "none",
+      },
+    },
+    position: { distance: 0.5 },
+  })
+  recordarReposo(link)
 }
 
 /**
@@ -468,9 +620,14 @@ function dibujarEmpalmeEnBandeja(
   empalme: EmpalmeEnBandeja,
   huecos: ReturnType<typeof huecosDeTramo>,
   tema: TemaLienzo,
+  empalmes: EmpalmeCampoParseado[],
 ): void {
   const hex = empalme.origen.color.hex
-  const meta = { bandejaId: empalme.bandejaId, slot: empalme.slot }
+  const meta = {
+    bandejaId: empalme.bandejaId,
+    slot: empalme.slot,
+    clavesRuta: clavesRutaDeEmpalme(empalme, empalmes),
+  }
   crearSegmento(
     graph,
     { id: empalme.origen.cableId, port: empalme.origen.portId },
@@ -499,13 +656,14 @@ function dibujarEmpalmeEnDivisor(
   empalme: EmpalmeEnDivisor,
   huecos: ReturnType<typeof huecosDeTramo>,
   tema: TemaLienzo,
+  empalmes: EmpalmeCampoParseado[],
 ): void {
   const hilo = { id: empalme.hilo.cableId, port: empalme.hilo.portId }
   const entrada = empalme.lado === "entrada"
   const puerto: ExtremoEnlace = entrada
     ? { id: empalme.divisorId, port: empalme.puertoId }
     : { id: empalme.divisorId, port: empalme.puertoId, ...ANCLA_SALIDA_DIVISOR }
-  crearSegmento(
+  const link = crearSegmento(
     graph,
     entrada ? hilo : puerto,
     entrada ? puerto : hilo,
@@ -513,8 +671,14 @@ function dibujarEmpalmeEnDivisor(
     entrada ? huecos.haciaCentro : huecos.desdeCentro,
     tema,
     entrada ? "entrada-divisor" : "divisor-salida",
-    { divisorId: empalme.divisorId, numeroPuerto: empalme.numeroPuerto, lado: empalme.lado },
+    {
+      divisorId: empalme.divisorId,
+      numeroPuerto: empalme.numeroPuerto,
+      lado: empalme.lado,
+      clavesRuta: clavesRutaDeEmpalme(empalme, empalmes),
+    },
   )
+  if (empalme.hilo.tipoPuerto === "BUFFER") marcarAgrupado(link, empalme.hilo.cantidadHilos, empalme.hilo.color.hex, tema)
 }
 
 /** Sin bandeja, la fusión va en un solo tramo de hilo a hilo. */
@@ -523,8 +687,9 @@ function dibujarEmpalmeDirecto(
   empalme: EmpalmeDirecto,
   huecos: ReturnType<typeof huecosDeTramo>,
   tema: TemaLienzo,
+  empalmes: EmpalmeCampoParseado[],
 ): void {
-  crearSegmento(
+  const link = crearSegmento(
     graph,
     { id: empalme.origen.cableId, port: empalme.origen.portId },
     { id: empalme.destino.cableId, port: empalme.destino.portId },
@@ -532,8 +697,9 @@ function dibujarEmpalmeDirecto(
     huecos.directo,
     tema,
     "directo",
-    { numero: empalme.numero },
+    { numero: empalme.numero, clavesRuta: clavesRutaDeEmpalme(empalme, empalmes) },
   )
+  if (empalme.agrupado) marcarAgrupado(link, empalme.cantidadHilos, empalme.origen.color.hex, tema)
 }
 
 /**
@@ -647,9 +813,9 @@ export function cargarEscenarioCampo(
   }
 
   for (const empalme of mufa.empalmes) {
-    if (empalme.via === "directo") dibujarEmpalmeDirecto(graph, empalme, huecos, tema)
-    else if (empalme.via === "divisor") dibujarEmpalmeEnDivisor(graph, empalme, huecos, tema)
-    else dibujarEmpalmeEnBandeja(graph, empalme, huecos, tema)
+    if (empalme.via === "directo") dibujarEmpalmeDirecto(graph, empalme, huecos, tema, mufa.empalmes)
+    else if (empalme.via === "divisor") dibujarEmpalmeEnDivisor(graph, empalme, huecos, tema, mufa.empalmes)
+    else dibujarEmpalmeEnBandeja(graph, empalme, huecos, tema, mufa.empalmes)
   }
 
   // Los carriles se reparten con todos los enlaces de cada hueco ya creados.

@@ -235,12 +235,20 @@ export type PuntoParseado = {
   punto: number
   color: FiberColor
   etiqueta?: string
+  /**
+   * `hilo` es la fila de siempre. `bloque` es un buffer colapsado, con puerto.
+   * `libre` es informativo y no admite enlace.
+   */
+  presentacion?: "hilo" | "bloque" | "libre"
+  cantidadHilos?: number
 }
 
 export type GrupoParseado = {
   numero: number
   color: FiberColor
   etiqueta?: string
+  /** Hilos reales del buffer. Si falta, se cuenta una fila por punto. */
+  totalHilos?: number
   puntos: PuntoParseado[]
 }
 

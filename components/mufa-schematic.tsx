@@ -17,9 +17,10 @@ import {
 
 import { useExportarPdf } from "@/hooks/use-exportar-pdf"
 import type { ModoConectividad } from "@/lib/map/conectividad"
-import { parseMufaData, type MufaCampoJSON, type MufaCampoParseada } from "@/lib/schematic/mufa-field-data"
+import { parseMufaData, type EsquemaCubiertaJSON, type MufaCampoParseada } from "@/lib/schematic/mufa-field-data"
 import {
   aplicarEnrutamiento,
+  aplicarFlujoCorriente,
   cargarEscenarioCampo,
   cellNamespaceCampo,
   type ModoEnrutamiento,
@@ -39,7 +40,7 @@ type MufaSchematicProps = {
    * el mockup como valor por defecto y una mufa sin datos mostraba el diagrama
    * de ejemplo como si fuera el suyo.
    */
-  datos: MufaCampoJSON
+  datos: EsquemaCubiertaJSON
   /**
    * Para qué se abre el esquema. `escritura` todavía no habilita la creación de
    * empalmes desde el lienzo: el dibujado es igual en los dos modos y sólo
@@ -76,6 +77,8 @@ export function MufaSchematic({ datos, modo = "consulta", className }: MufaSchem
 
   const [modoEnrutamiento, setModoEnrutamiento] = useState<ModoEnrutamiento>("ortogonal")
   const [oscuro, setOscuro] = useState(false)
+  const [activeTraceId, setActiveTraceId] = useState<string | null>(null)
+  const trazaRef = useRef<string | null>(null)
   const tema = oscuro ? TEMA_OSCURO : TEMA_CLARO
   const [zoom, setZoom] = useState(1)
   const [pantallaCompleta, setPantallaCompleta] = useState(false)
@@ -213,9 +216,25 @@ export function MufaSchematic({ datos, modo = "consulta", className }: MufaSchem
     cargarEscenarioCampo(graph, mufa, modoRef.current, tema)
     if (mufaDibujada.current !== mufa) {
       mufaDibujada.current = mufa
+      trazaRef.current = null
+      setActiveTraceId(null)
       ajustarVista()
     }
+    // El redibujado crea los enlaces en reposo. Si había una tarjeta elegida
+    // (por ejemplo al cambiar de tema), la corriente vuelve a esa misma ruta.
+    aplicarFlujoCorriente(graph, trazaRef.current)
   }, [mufa, tema, ajustarVista])
+
+  useEffect(() => {
+    trazaRef.current = activeTraceId
+    const graph = graphRef.current
+    if (!graph) return
+    aplicarFlujoCorriente(graph, activeTraceId)
+  }, [activeTraceId])
+
+  const alElegirRuta = useCallback((clave: string) => {
+    setActiveTraceId((actual) => (actual === clave ? null : clave))
+  }, [])
 
   // Al cambiar el modo, se actualizan al instante todos los enlaces del grafo.
   useEffect(() => {
@@ -468,6 +487,8 @@ export function MufaSchematic({ datos, modo = "consulta", className }: MufaSchem
           conexionDirecta={mufa.conexionDirecta}
           conexionPorDivisor={mufa.conexionPorDivisor}
           oscuro={oscuro}
+          activeTraceId={activeTraceId}
+          alElegir={alElegirRuta}
         />
       </div>
 
@@ -479,7 +500,8 @@ export function MufaSchematic({ datos, modo = "consulta", className }: MufaSchem
           ? "La edición desde el lienzo todavía no está disponible."
           : "Cargado desde el JSON de conectividad."}{" "}
         Ortogonal/Curvo cambia el dibujo de los empalmes. Ctrl + rueda para acercar, arrastre el
-        fondo para desplazarse.
+        fondo para desplazarse. Un clic en una tarjeta de Empalmes recorre esa ruta; otro clic en
+        la misma la detiene.
       </footer>
     </div>
   )
@@ -517,11 +539,15 @@ function ListaEmpalmes({
   conexionDirecta,
   conexionPorDivisor,
   oscuro,
+  activeTraceId,
+  alElegir,
 }: {
   rutas: RutaEmpalme[]
   conexionDirecta: boolean
   conexionPorDivisor: boolean
   oscuro: boolean
+  activeTraceId: string | null
+  alElegir: (clave: string) => void
 }) {
   return (
     <aside className={`flex w-96 shrink-0 flex-col border-l ${oscuro ? "border-slate-700 bg-slate-900" : "border-slate-200 bg-white"}`}>
@@ -542,41 +568,60 @@ function ListaEmpalmes({
         </p>
       ) : (
         <ul className={`flex-1 divide-y overflow-y-auto ${oscuro ? "divide-slate-800" : "divide-slate-200"}`}>
-          {rutas.map((ruta) => (
-            <li key={ruta.clave} className="px-4 py-3 text-xs">
-              <div className="flex items-center gap-2">
-                <span className={`rounded border px-1.5 py-0.5 text-[11px] font-semibold ${claseTitulo(ruta, oscuro)}`}>
-                  {tituloRuta(ruta)}
-                </span>
-                <span className={`ml-auto text-[11px] tabular-nums ${oscuro ? "text-amber-200" : "text-amber-700"}`}>
-                  {ruta.atenuacion} dB
-                </span>
-              </div>
-              <dl className="mt-2 grid grid-cols-[4rem_1fr] gap-x-2 gap-y-1.5">
-                {tramosDeRuta(ruta).map((tramo) => (
-                  <Fragment key={tramo.etiqueta}>
-                    <dt className={`pt-px text-[10px] font-semibold uppercase tracking-wider ${oscuro ? "text-slate-400" : "text-slate-500"}`}>
-                      {tramo.etiqueta}
-                    </dt>
-                    <dd
-                      className={`flex items-start gap-1.5 font-mono text-[11px] leading-snug ${
-                        tramo.etiqueta === "Divisor"
-                          ? oscuro
-                            ? "text-sky-300"
-                            : "text-sky-700"
-                          : oscuro
-                            ? "text-slate-100"
-                            : "text-slate-800"
-                      }`}
-                    >
-                      {tramo.color && <PuntoHilo hex={tramo.color} oscuro={oscuro} />}
-                      <span>{tramo.texto}</span>
-                    </dd>
-                  </Fragment>
-                ))}
-              </dl>
-            </li>
-          ))}
+          {rutas.map((ruta) => {
+            const activa = ruta.clave === activeTraceId
+            return (
+              <li key={ruta.clave}>
+                <button
+                  type="button"
+                  aria-pressed={activa}
+                  onClick={() => alElegir(ruta.clave)}
+                  title={activa ? "Detener el flujo de esta ruta" : "Ver el flujo de esta ruta"}
+                  className={`w-full px-4 py-3 text-left text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-400 ${
+                    activa
+                      ? oscuro
+                        ? "bg-sky-500/15 shadow-[inset_3px_0_0_0_#38bdf8]"
+                        : "bg-sky-50 shadow-[inset_3px_0_0_0_#0284c7]"
+                      : oscuro
+                        ? "hover:bg-slate-800/80"
+                        : "hover:bg-slate-50"
+                  }`}
+                >
+                  <div className="flex items-center gap-2">
+                    <span className={`rounded border px-1.5 py-0.5 text-[11px] font-semibold ${claseTitulo(ruta, oscuro)}`}>
+                      {tituloRuta(ruta)}
+                    </span>
+                    <span className={`ml-auto text-[11px] tabular-nums ${oscuro ? "text-amber-200" : "text-amber-700"}`}>
+                      {ruta.atenuacion} dB
+                    </span>
+                  </div>
+                  <dl className="mt-2 grid grid-cols-[4rem_1fr] gap-x-2 gap-y-1.5">
+                    {tramosDeRuta(ruta).map((tramo) => (
+                      <Fragment key={tramo.etiqueta}>
+                        <dt className={`pt-px text-[10px] font-semibold uppercase tracking-wider ${oscuro ? "text-slate-400" : "text-slate-500"}`}>
+                          {tramo.etiqueta}
+                        </dt>
+                        <dd
+                          className={`flex items-start gap-1.5 font-mono text-[11px] leading-snug ${
+                            tramo.etiqueta === "Divisor" || tramo.etiqueta === "Ruta"
+                              ? oscuro
+                                ? "text-sky-300"
+                                : "text-sky-700"
+                              : oscuro
+                                ? "text-slate-100"
+                                : "text-slate-800"
+                          }`}
+                        >
+                          {tramo.color && <PuntoHilo hex={tramo.color} oscuro={oscuro} />}
+                          <span>{tramo.texto}</span>
+                        </dd>
+                      </Fragment>
+                    ))}
+                  </dl>
+                </button>
+              </li>
+            )
+          })}
         </ul>
       )}
     </aside>

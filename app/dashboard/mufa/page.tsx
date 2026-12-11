@@ -6,7 +6,9 @@ import { Loader2 } from "lucide-react"
 
 import { AuthGuard } from "@/components/auth-guard"
 import { DashboardHeader } from "@/components/dashboard-header"
+import { esEsquemaJointV2 } from "@/lib/schematic/esquema-joint-v2"
 import { MUFA_CAMPO_MOCKUP } from "@/lib/schematic/mufa-field-mockup"
+import type { EsquemaCubiertaJSON } from "@/lib/schematic/mufa-field-data"
 import { getSelectedMufaSchema } from "@/lib/schematic/selected-mufa"
 
 // JointJS depende del DOM al cargarse, por lo que el esquema se importa sólo
@@ -29,7 +31,7 @@ const MufaSchematic = dynamic(
 export default function MufaPage() {
   // Si se llegó desde "Ver conexiones" en el mapa, se usa el esquema real de
   // esa mufa (guardado por selected-mufa.ts); si no, se cae al mockup fijo.
-  const [datos, setDatos] = useState(MUFA_CAMPO_MOCKUP)
+  const [datos, setDatos] = useState<EsquemaCubiertaJSON>(MUFA_CAMPO_MOCKUP)
 
   useEffect(() => {
     const stored = getSelectedMufaSchema()
@@ -42,7 +44,13 @@ export default function MufaPage() {
       <div className="flex h-screen w-full flex-col overflow-hidden bg-background">
         <DashboardHeader
           title="Manejo Esquemático · Conectividad Interna"
-          subtitle={`CUBIERTA-${datos.mufa_id} · ${datos.tipo} · ${datos.estado}`}
+          subtitle={
+            esEsquemaJointV2(datos)
+              ? `${datos.cubierta?.nombre ?? datos.cubierta?.id ?? "Cubierta"} · ${
+                  datos.cubierta?.nivel != null ? `Nivel ${datos.cubierta.nivel}` : "Cubierta"
+                }`
+              : `CUBIERTA-${datos.mufa_id} · ${datos.tipo} · ${datos.estado}`
+          }
           backHref="/dashboard"
         />
         <main className="flex-1 overflow-hidden animate-gismart-fade-in">
