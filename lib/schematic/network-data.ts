@@ -239,14 +239,20 @@ export type PuntoParseado = {
    * `hilo` es la fila de siempre. `bloque` es un buffer colapsado, con puerto.
    * `libre` es informativo y no admite enlace.
    */
-  presentacion?: "hilo" | "bloque" | "libre"
+  presentacion?: "hilo" | "bloque" | "libre" | "control"
   cantidadHilos?: number
+  /** Grupo directo buffer a buffer. El clic abre o cierra ese bloque. */
+  grupoId?: string
+  /** Rango de buffers sin conexión. El clic abre o cierra ese bloque. */
+  grupoLibreId?: string
 }
 
 export type GrupoParseado = {
   numero: number
   color: FiberColor
   etiqueta?: string
+  /** Banda apagada: buffers sin conexión, sin el color vivo del buffer. */
+  apagado?: boolean
   /** Hilos reales del buffer. Si falta, se cuenta una fila por punto. */
   totalHilos?: number
   puntos: PuntoParseado[]

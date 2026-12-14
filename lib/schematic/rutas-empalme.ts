@@ -29,7 +29,21 @@ type RutaBase = {
   tipoEmpalme: string
 }
 
-export type RutaDirecta = RutaBase & { tipo: "directa"; origen: PuntaRuta; destino: PuntaRuta }
+export type MiembroRutaDirecta = {
+  numeroOrigen: number
+  numeroDestino: number
+  color: { nombre: string; hex: string }
+  clave: string
+}
+
+export type RutaDirecta = RutaBase & {
+  tipo: "directa"
+  origen: PuntaRuta
+  destino: PuntaRuta
+  /** Presente cuando la ruta es un bloque directo buffer a buffer. */
+  grupoId: string | null
+  miembros: MiembroRutaDirecta[] | null
+}
 
 export type RutaBandeja = RutaBase & {
   tipo: "bandeja"
@@ -120,7 +134,12 @@ export function clavesRutaDeEmpalme(
   empalme: EmpalmeCampoParseado,
   empalmes: EmpalmeCampoParseado[],
 ): string[] {
-  if (empalme.via === "directo") return [`directo-${empalme.numero}`]
+  if (empalme.via === "directo") {
+    if (!empalme.grupoId) return [`directo-${empalme.numero}`]
+    const claves = [`grupo:${empalme.grupoId}`]
+    if (!empalme.agrupado) claves.push(`grupo:${empalme.grupoId}:h${empalme.origen.numero}`)
+    return claves
+  }
   if (empalme.via === "bandeja") return [`${empalme.bandejaId}-${empalme.slot}`]
 
   const tramos = empalmes.filter(
@@ -161,11 +180,20 @@ export function listarRutasEmpalme(mufa: MufaCampoParseada): RutaEmpalme[] {
     } else {
       directas.push({
         tipo: "directa",
-        clave: `directo-${empalme.numero}`,
+        clave: empalme.grupoId ? `grupo:${empalme.grupoId}` : `directo-${empalme.numero}`,
         origen: punta(empalme.origen),
         destino: punta(empalme.destino),
         atenuacion: empalme.atenuacion,
         tipoEmpalme: empalme.tipoEmpalme,
+        grupoId: empalme.grupoId ?? null,
+        miembros: empalme.miembros
+          ? empalme.miembros.map((miembro) => ({
+              numeroOrigen: miembro.numeroOrigen,
+              numeroDestino: miembro.numeroDestino,
+              color: { nombre: miembro.colorOrigen.name, hex: miembro.colorOrigen.hex },
+              clave: `grupo:${empalme.grupoId}:h${miembro.numeroOrigen}`,
+            }))
+          : null,
       })
     }
   }
@@ -189,6 +217,31 @@ export function tituloRuta(ruta: RutaEmpalme): string {
   if (ruta.tipo === "divisor") return `Divisor ${ruta.divisor}`
   if (ruta.tipo === "bandeja") return `Bandeja ${ruta.bandeja} · Slot ${ruta.slot} (Sin divisor)`
   return "Conexión Directa (Sin divisor)"
+}
+
+/** Título de tarjeta. Un bloque directo nombra el buffer, el rango y los cables. */
+export function tituloVisible(ruta: RutaEmpalme): string {
+  if (ruta.tipo === "directa" && ruta.grupoId && ruta.miembros && ruta.miembros.length > 0) {
+    const inicio = ruta.miembros[0].numeroOrigen
+    const fin = ruta.miembros[ruta.miembros.length - 1].numeroOrigen
+    const rango = inicio === fin ? `Hilo ${inicio}` : `Hilos ${inicio}–${fin}`
+    return `Buffer ${ruta.origen.buffer} (${rango} · ${ruta.miembros.length}h directos) · ${ruta.origen.cable} → ${ruta.destino.cable}`
+  }
+  return tituloRuta(ruta)
+}
+
+/** Lo que va al PDF: la tarjeta y, si es un bloque, cada hilo del grupo. */
+export function tramosReporte(ruta: RutaEmpalme): TramoRuta[] {
+  const base = tramosDeRuta(ruta)
+  if (ruta.tipo !== "directa" || !ruta.miembros) return base
+  return [
+    ...base,
+    ...ruta.miembros.map((miembro) => ({
+      etiqueta: "Hilo",
+      texto: `H${miembro.numeroOrigen} → H${miembro.numeroDestino} (${miembro.color.nombre})`,
+      color: miembro.color.hex,
+    })),
+  ]
 }
 
 /** Renglones de la tarjeta, en orden: Origen, [Divisor], Destino. */

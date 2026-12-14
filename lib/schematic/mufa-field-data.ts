@@ -1,5 +1,6 @@
 import { fiberColor, fiberColorByName, getColorITU, type FiberColor } from "./fiber-colors"
 import { esEsquemaJointV2, parsearEsquemaJointV2, type EsquemaJointV2 } from "./esquema-joint-v2"
+import { colapsarDirectos } from "./grupos-directos"
 
 /**
  * Datos de campo de una MUFA, tal como los entrega el backend:
@@ -183,6 +184,41 @@ export type HiloCampoParseado = {
   tipoPuerto: "HILO" | "BUFFER" | "LIBRE"
   etiquetaBloque: string | null
   cantidadHilos: number
+  /**
+   * Fusión directa buffer a buffer colapsada. El mismo id está en el origen,
+   * en el destino y en el empalme. `null` si la fila no pertenece a un grupo.
+   */
+  grupoId?: string | null
+  /** Hilos del grupo, en orden. Sirve para volver a abrir el bloque. */
+  miembros?: MiembroGrupoDirecto[] | null
+  /** Fila `[-]` de un grupo abierto: no tiene enlace, solo cierra el bloque. */
+  controlGrupo?: boolean
+  /** Qué extremo del grupo es esta fila, para numerar los hilos al abrirla. */
+  ladoGrupo?: "origen" | "destino"
+  /**
+   * Rango de buffers del mismo cable sin ninguna conexión. El clic abre o
+   * cierra ese bloque. Los hilos de cada buffer quedan en `buffersLibres`.
+   */
+  grupoLibreId?: string | null
+  buffersLibres?: BufferLibreGuardado[] | null
+}
+
+/** Un buffer guardado dentro de un bloque «sin conexión», para volver a abrirlo. */
+export type BufferLibreGuardado = {
+  bufferId: IdCampo
+  numero: number
+  color: FiberColor
+  hilos: HiloCampoParseado[]
+}
+
+/** Una fibra dentro de un bloque directo buffer a buffer. */
+export type MiembroGrupoDirecto = {
+  numeroOrigen: number
+  numeroDestino: number
+  colorOrigen: FiberColor
+  colorDestino: FiberColor
+  atenuacion: number
+  tipoEmpalme: string
 }
 
 export type BufferCampoParseado = {
@@ -248,6 +284,9 @@ export type EmpalmeDirecto = EmpalmeCampoBase & {
   /** Un bloque de hilos en un solo trazo, no una fibra suelta. */
   agrupado: boolean
   cantidadHilos: number
+  /** Presente cuando el trazo (o cada fibra abierta) pertenece a un grupo directo. */
+  grupoId?: string | null
+  miembros?: MiembroGrupoDirecto[] | null
 }
 
 /**
@@ -885,6 +924,36 @@ function ensamblarDivisores(
       `Se omitieron ${fuente.length - instalados} divisor(es) por encima de can_div_inst (${instalados}).`,
     )
   }
+  if (porId.size < instalados) {
+    const vistos: string[] = []
+    for (const conexion of conexiones) {
+      for (const extremo of [conexion.origen, conexion.destino]) {
+        if (!extremo || extremo.hilo_id != null || extremo.splitter_id == null) continue
+        const clave = String(extremo.splitter_id)
+        if (!porId.has(clave) && !vistos.includes(clave)) vistos.push(clave)
+      }
+    }
+    const armados = vistos.slice(0, instalados - porId.size)
+    for (const splitterId of armados) {
+      const numero = porId.size + 1
+      porId.set(splitterId, {
+        id: `divisor-${splitterId}`,
+        splitterId,
+        numero,
+        codigo: null,
+        modelo: "1x8",
+        entradas: new Map(),
+        salidas: new Map(),
+      })
+    }
+    if (armados.length > 0) {
+      avisos.push(
+        armados.length === 1
+          ? "1 divisor se armó desde sus conexiones: el JSON no traía Splitters."
+          : `${armados.length} divisores se armaron desde sus conexiones: el JSON no traía Splitters.`,
+      )
+    }
+  }
   while (porId.size < instalados) {
     const numero = Math.max(0, ...[...porId.values()].map((divisor) => divisor.numero)) + 1
     const id = `divisor-instalado-${numero}`
@@ -994,7 +1063,7 @@ function ensamblarDivisores(
 export type EsquemaCubiertaJSON = MufaCampoJSON | EsquemaJointV2
 
 export function parseMufaData(json: EsquemaCubiertaJSON): MufaCampoParseada {
-  if (esEsquemaJointV2(json)) return parsearEsquemaJointV2(json)
+  if (esEsquemaJointV2(json)) return colapsarDirectos(parsearEsquemaJointV2(json))
   if (!json.cables?.length) throw new ErrorDatosMufaCampo("no hay cables declarados")
 
   const avisos: string[] = []
@@ -1033,7 +1102,7 @@ export function parseMufaData(json: EsquemaCubiertaJSON): MufaCampoParseada {
       hilosPorId,
       avisos,
     )
-    return {
+    return colapsarDirectos({
       ...resumen(json, cables, entradas, salidas, avisos),
       bandejasInstaladas: 0,
       conexionDirecta: false,
@@ -1042,7 +1111,7 @@ export function parseMufaData(json: EsquemaCubiertaJSON): MufaCampoParseada {
       bandejas: [],
       divisores,
       empalmes: [...empalmes, ...conectarDirecto(entreHilos, hilosPorId, avisos, ocupados)],
-    }
+    })
   }
 
   const instaladas = Math.max(0, json.can_band_inst ?? 0)
@@ -1058,7 +1127,7 @@ export function parseMufaData(json: EsquemaCubiertaJSON): MufaCampoParseada {
         `El JSON trae ${enBandejas.length} fusión(es) dentro de bandejas, pero declara 0 bandejas instaladas: se dibujan como fusiones directas.`,
       )
     }
-    return {
+    return colapsarDirectos({
       ...resumen(json, cables, entradas, salidas, avisos),
       bandejasInstaladas: 0,
       conexionDirecta: true,
@@ -1067,7 +1136,7 @@ export function parseMufaData(json: EsquemaCubiertaJSON): MufaCampoParseada {
       bandejas: [],
       divisores: [],
       empalmes: conectarDirecto([...enRaiz, ...enBandejas], hilosPorId, avisos),
-    }
+    })
   }
 
   let bandejas: BandejaCampoParseada[]
@@ -1082,7 +1151,7 @@ export function parseMufaData(json: EsquemaCubiertaJSON): MufaCampoParseada {
     }
   }
 
-  return {
+  return colapsarDirectos({
     ...resumen(json, cables, entradas, salidas, avisos),
     bandejasInstaladas: instaladas,
     conexionDirecta: false,
@@ -1091,7 +1160,7 @@ export function parseMufaData(json: EsquemaCubiertaJSON): MufaCampoParseada {
     bandejas,
     divisores: [],
     empalmes: bandejas.flatMap(armarEmpalmes),
-  }
+  })
 }
 
 /** Lo que el modelo comparte con y sin bandejas. */

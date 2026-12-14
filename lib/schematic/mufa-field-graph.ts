@@ -416,10 +416,14 @@ function cableATerminacion(cable: CableCampoParseado): TerminacionParseada {
     rol: cable.rol,
     lado,
     tipo: "cable",
-    grupos: cable.buffers.map((buffer) => ({
+    grupos: cable.buffers.map((buffer) => {
+      const filaLibre = buffer.hilos.find((hilo) => hilo.grupoLibreId && !hilo.controlGrupo)
+      return {
       numero: buffer.numero,
       color: buffer.color,
-      totalHilos: buffer.hilos.reduce((total, hilo) => total + hilo.cantidadHilos, 0),
+      etiqueta: filaLibre?.etiquetaBloque ?? undefined,
+      apagado: Boolean(filaLibre),
+      totalHilos: buffer.hilos.reduce((total, hilo) => total + (hilo.controlGrupo ? 0 : hilo.cantidadHilos), 0),
       puntos: buffer.hilos.map((hilo) => ({
         portId: hilo.portId,
         terminacionId: cable.id,
@@ -430,11 +434,18 @@ function cableATerminacion(cable: CableCampoParseado): TerminacionParseada {
         punto: hilo.numero,
         color: hilo.color,
         etiqueta: hilo.etiquetaBloque ?? undefined,
-        presentacion:
-          hilo.tipoPuerto === "BUFFER" ? ("bloque" as const) : hilo.tipoPuerto === "LIBRE" ? ("libre" as const) : ("hilo" as const),
+        presentacion: hilo.controlGrupo
+          ? ("control" as const)
+          : hilo.tipoPuerto === "BUFFER"
+            ? ("bloque" as const)
+            : hilo.tipoPuerto === "LIBRE"
+              ? ("libre" as const)
+              : ("hilo" as const),
         cantidadHilos: hilo.cantidadHilos,
+        grupoId: hilo.grupoId ?? undefined,
+        grupoLibreId: hilo.grupoLibreId ?? undefined,
       })),
-    })),
+    }}),
     totalPuntos: cable.totalHilos,
   }
 }

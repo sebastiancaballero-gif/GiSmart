@@ -170,20 +170,25 @@ function puertoPunto(
 ): dia.Element.Port {
   const g = GEOMETRIA_TERMINACION
   const direccion = haciaDentro(terminacion.lado)
-  const bloque = punto.presentacion === "bloque" || punto.presentacion === "libre"
+  const bloque = punto.presentacion === "bloque" || punto.presentacion === "libre" || punto.presentacion === "control"
   const libre = punto.presentacion === "libre"
+  const esDirecto = Boolean(punto.grupoId) && (punto.presentacion === "bloque" || punto.presentacion === "control")
+  const esLibre = Boolean(punto.grupoLibreId) && (punto.presentacion === "libre" || punto.presentacion === "control")
+  const esGrupo = esDirecto || esLibre
+  const marca = punto.presentacion === "control" ? "[-] " : esGrupo ? "[+] " : ""
   const separacion = g.radioPuerto + 3
   // La hebra se dibuja hacia el interior de la terminación y el número queda
   // entre el puerto y el borde. Con traza, la hebra se acorta para dejarle
   // sitio a la etiqueta a continuación. Un bloque usa esa misma recta como
   // píldora: una fila, con la etiqueta y la cantidad adentro.
-  const largoHebra = bloque ? 156 : traza ? g.largoHebraConTraza : g.largoHebra
+  const largoHebra = bloque ? (esLibre ? 178 : esGrupo ? 172 : 156) : traza ? g.largoHebraConTraza : g.largoHebra
   const altoPastilla = bloque ? 18 : 3
   const xHebra = direccion === -1 ? -(bloque ? 10 : separacion) - largoHebra : bloque ? 10 : separacion
   const xNumero = bloque ? xHebra + 8 : direccion === -1 ? separacion + 3 : -(separacion + 3)
   const xTraza = direccion === -1 ? xHebra - 6 : xHebra + largoHebra + 6
   const contorno = contornoHilo(punto.color.hex, tema)
   const cantidad = punto.cantidadHilos && punto.cantidadHilos > 0 ? punto.cantidadHilos : 1
+  const tintaApagada = tema.oscuro ? "#94a3b8" : "#64748b"
 
   return {
     id: punto.portId,
@@ -205,17 +210,19 @@ function puertoPunto(
         height: altoPastilla,
         rx: bloque ? altoPastilla / 2 : 1.5,
         ry: bloque ? altoPastilla / 2 : 1.5,
-        fill: punto.color.hex,
-        fillOpacity: bloque ? (libre ? 0.14 : 0.2) : 1,
+        fill: esLibre || libre ? tintaApagada : punto.color.hex,
+        fillOpacity: esLibre ? (tema.oscuro ? 0.16 : 0.12) : bloque ? (libre ? 0.14 : 0.2) : 1,
         // Solo los hilos que se pierden contra la tarjeta (el blanco en modo
         // claro, el negro en oscuro) llevan contorno. El bloque lleva el
         // color del buffer como borde para leerse en claro y en oscuro.
-        stroke: bloque ? punto.color.hex : (contorno ?? "none"),
+        // Un rango sin conexión va apagado, en claro y en oscuro.
+        stroke: esLibre || libre ? tintaApagada : bloque ? punto.color.hex : (contorno ?? "none"),
         strokeWidth: bloque ? 1.25 : contorno ? 0.75 : 0,
-        strokeDasharray: libre ? "4 3" : "none",
-        pointerEvents: "none",
+        strokeDasharray: esLibre || libre ? "4 3" : "none",
+        pointerEvents: esGrupo ? "auto" : "none",
+        cursor: esGrupo ? "pointer" : "default",
       },
-      puntoMagnet: libre
+      puntoMagnet: libre || punto.presentacion === "control"
         ? { display: "none", magnet: false }
         : {
             r: g.radioPuerto,
@@ -233,14 +240,14 @@ function puertoPunto(
         y: 0,
         textAnchor: bloque ? "start" : direccion === -1 ? "start" : "end",
         textVerticalAnchor: "middle",
-        fontSize: bloque ? 8 : 9,
+        fontSize: bloque ? (esLibre ? 6.5 : esGrupo ? 7 : 8) : 9,
         fontFamily: tema.fuenteMono,
         fontWeight: bloque ? 600 : 400,
-        fill: bloque ? tema.texto : tema.textoSuave,
-        text: bloque ? (punto.etiqueta ?? "") : String(punto.punto),
+        fill: esLibre || libre ? tema.textoSuave : bloque ? tema.texto : tema.textoSuave,
+        text: bloque ? `${marca}${punto.etiqueta ?? ""}` : String(punto.punto),
         pointerEvents: "none",
       },
-      puntoInsignia: bloque
+      puntoInsignia: bloque && !esGrupo
         ? {
             x: xHebra + largoHebra - 8,
             y: 0,
@@ -411,10 +418,10 @@ function atributosTerminacion(
       ry: tema.neon ? 3 : 8,
       // En el tema oscuro el buffer es una caja plana: fondo sólido, borde
       // opaco y sin filtro. El color del buffer vive solo en el recuadro.
-      fill: tema.neon ? tema.fondo : grupo.color.hex,
-      fillOpacity: tema.neon ? 1 : 0.05,
-      stroke: tema.neon ? "#334155" : "none",
-      strokeWidth: tema.neon ? 1 : 0,
+      fill: grupo.apagado ? (tema.oscuro ? "#94a3b8" : "#64748b") : tema.neon ? tema.fondo : grupo.color.hex,
+      fillOpacity: grupo.apagado ? (tema.oscuro ? 0.1 : 0.08) : tema.neon ? 1 : 0.05,
+      stroke: grupo.apagado ? (tema.oscuro ? "#94a3b8" : "#64748b") : tema.neon ? "#334155" : "none",
+      strokeWidth: grupo.apagado || tema.neon ? 1 : 0,
       filter: null,
     }
     attrs[selectorChip(grupo.numero)] = {
@@ -424,23 +431,26 @@ function atributosTerminacion(
       height: 8,
       rx: 2,
       ry: 2,
-      fill: grupo.color.hex,
-      stroke: contorno ?? "none",
-      strokeWidth: contorno ? 0.75 : 0,
+      fill: grupo.apagado ? (tema.oscuro ? "#94a3b8" : "#64748b") : grupo.color.hex,
+      stroke: grupo.apagado ? "none" : (contorno ?? "none"),
+      strokeWidth: !grupo.apagado && contorno ? 0.75 : 0,
     }
     attrs[selectorEtiquetaGrupo(grupo.numero)] = {
       x: 28,
       y: tope + 8.5,
       textVerticalAnchor: "middle",
-      fontSize: 9,
+      fontSize: grupo.apagado ? 8 : 9,
       fontFamily: tema.fuente,
       fontWeight: 500,
       fill: tema.textoSuave,
-      text: `${grupo.etiqueta ?? `${vocab.grupo} ${grupo.numero}`} · ${grupo.color.name} · ${contar(
-        grupo.totalHilos ?? grupo.puntos.length,
-        vocab.punto,
-        vocab.puntoPlural,
-      )}`,
+      text:
+        grupo.apagado && grupo.etiqueta
+          ? grupo.etiqueta
+          : `${grupo.etiqueta ?? `${vocab.grupo} ${grupo.numero}`} · ${grupo.color.name} · ${contar(
+              grupo.totalHilos ?? grupo.puntos.length,
+              vocab.punto,
+              vocab.puntoPlural,
+            )}`,
     }
   })
 

@@ -17,6 +17,7 @@ import {
 
 import { useExportarPdf } from "@/hooks/use-exportar-pdf"
 import type { ModoConectividad } from "@/lib/map/conectividad"
+import { proyectarGrupos } from "@/lib/schematic/grupos-directos"
 import { parseMufaData, type EsquemaCubiertaJSON, type MufaCampoParseada } from "@/lib/schematic/mufa-field-data"
 import {
   aplicarEnrutamiento,
@@ -27,10 +28,12 @@ import {
 } from "@/lib/schematic/mufa-field-graph"
 import {
   listarRutasEmpalme,
-  tituloRuta,
+  tituloVisible,
   tramosDeRuta,
+  tramosReporte,
   type RutaEmpalme,
 } from "@/lib/schematic/rutas-empalme"
+import { puntoDesdePuerto } from "@/lib/schematic/terminal-shape"
 import { TEMA_CLARO, TEMA_OSCURO } from "@/lib/schematic/tema-lienzo"
 
 type MufaSchematicProps = {
@@ -79,6 +82,11 @@ export function MufaSchematic({ datos, modo = "consulta", className }: MufaSchem
   const [oscuro, setOscuro] = useState(false)
   const [activeTraceId, setActiveTraceId] = useState<string | null>(null)
   const trazaRef = useRef<string | null>(null)
+  const [expandidos, setExpandidos] = useState<ReadonlySet<string>>(() => new Set())
+  const [libresAbiertos, setLibresAbiertos] = useState<ReadonlySet<string>>(() => new Set())
+  const alternarGrupoRef = useRef<(grupoId: string) => void>(() => {})
+  const alternarLibreRef = useRef<(grupoId: string) => void>(() => {})
+  const mufaDeGrupos = useRef<string | null>(null)
   const tema = oscuro ? TEMA_OSCURO : TEMA_CLARO
   const [zoom, setZoom] = useState(1)
   const [pantallaCompleta, setPantallaCompleta] = useState(false)
@@ -87,6 +95,15 @@ export function MufaSchematic({ datos, modo = "consulta", className }: MufaSchem
   // el lienzo: así los cables, las bandejas y los empalmes ya están resueltos
   // cuando JointJS dibuja por primera vez.
   const mufa = useMemo(() => parseMufaData(datos), [datos])
+  if (mufaDeGrupos.current !== mufa.id) {
+    mufaDeGrupos.current = mufa.id
+    if (expandidos.size > 0) setExpandidos(new Set())
+    if (libresAbiertos.size > 0) setLibresAbiertos(new Set())
+  }
+  const vista = useMemo(
+    () => proyectarGrupos(mufa, expandidos, libresAbiertos),
+    [mufa, expandidos, libresAbiertos],
+  )
   const rutas = useMemo(() => listarRutasEmpalme(mufa), [mufa])
 
   const pdf = useExportarPdf()
@@ -193,6 +210,23 @@ export function MufaSchematic({ datos, modo = "consulta", className }: MufaSchem
     }
     container.addEventListener("wheel", alGirarRueda, { passive: false })
 
+    const alClicElemento = (elementView: dia.ElementView, evt: { target?: EventTarget | null }) => {
+      const nodo = evt.target
+      if (!(nodo instanceof Element)) return
+      const puerto = elementView.findAttribute("port", nodo)
+      if (!puerto) return
+      const punto = puntoDesdePuerto(elementView.model, puerto)
+      if (!punto) return
+      if (punto.grupoLibreId && (punto.presentacion === "libre" || punto.presentacion === "control")) {
+        alternarLibreRef.current(punto.grupoLibreId)
+        return
+      }
+      if (!punto.grupoId) return
+      if (punto.presentacion !== "bloque" && punto.presentacion !== "control") return
+      alternarGrupoRef.current(punto.grupoId)
+    }
+    paper.on("element:pointerclick", alClicElemento)
+
     return () => {
       window.removeEventListener("pointermove", moverPaneo)
       window.removeEventListener("pointerup", terminarPaneo)
@@ -213,7 +247,7 @@ export function MufaSchematic({ datos, modo = "consulta", className }: MufaSchem
     if (!graph || !paper) return
     paper.drawBackground({ color: tema.fondo })
     paper.setGrid({ name: "dot", args: { color: tema.grilla, thickness: 1 } })
-    cargarEscenarioCampo(graph, mufa, modoRef.current, tema)
+    cargarEscenarioCampo(graph, vista, modoRef.current, tema)
     if (mufaDibujada.current !== mufa) {
       mufaDibujada.current = mufa
       trazaRef.current = null
@@ -223,7 +257,7 @@ export function MufaSchematic({ datos, modo = "consulta", className }: MufaSchem
     // El redibujado crea los enlaces en reposo. Si había una tarjeta elegida
     // (por ejemplo al cambiar de tema), la corriente vuelve a esa misma ruta.
     aplicarFlujoCorriente(graph, trazaRef.current)
-  }, [mufa, tema, ajustarVista])
+  }, [mufa, vista, tema, ajustarVista])
 
   useEffect(() => {
     trazaRef.current = activeTraceId
@@ -233,6 +267,40 @@ export function MufaSchematic({ datos, modo = "consulta", className }: MufaSchem
   }, [activeTraceId])
 
   const alElegirRuta = useCallback((clave: string) => {
+    setActiveTraceId((actual) => (actual === clave ? null : clave))
+  }, [])
+
+  const alternarGrupo = useCallback((grupoId: string) => {
+    const abierto = expandidos.has(grupoId)
+    setExpandidos((actual) => {
+      const siguiente = new Set(actual)
+      if (siguiente.has(grupoId)) siguiente.delete(grupoId)
+      else siguiente.add(grupoId)
+      return siguiente
+    })
+    if (abierto) {
+      setActiveTraceId((traza) => (traza?.startsWith(`grupo:${grupoId}:h`) ? `grupo:${grupoId}` : traza))
+    }
+  }, [expandidos])
+  alternarGrupoRef.current = alternarGrupo
+
+  const alternarLibre = useCallback((grupoId: string) => {
+    setLibresAbiertos((actual) => {
+      const siguiente = new Set(actual)
+      if (siguiente.has(grupoId)) siguiente.delete(grupoId)
+      else siguiente.add(grupoId)
+      return siguiente
+    })
+  }, [])
+  alternarLibreRef.current = alternarLibre
+
+  const alElegirHilo = useCallback((grupoId: string, clave: string) => {
+    setExpandidos((actual) => {
+      if (actual.has(grupoId)) return actual
+      const siguiente = new Set(actual)
+      siguiente.add(grupoId)
+      return siguiente
+    })
     setActiveTraceId((actual) => (actual === clave ? null : clave))
   }, [])
 
@@ -267,9 +335,9 @@ export function MufaSchematic({ datos, modo = "consulta", className }: MufaSchem
       subtitulo: `${mufa.tipo} · ${mufa.estado} · ${mufa.cables.length} cables · ${rutas.length} rutas · ${conexion} · ${new Date().toLocaleString("es")}`,
       nombreArchivo: nombreArchivoPdf(mufa.id),
       filas: rutas.map((ruta) => ({
-        titulo: tituloRuta(ruta),
+        titulo: tituloVisible(ruta),
         atenuacion: String(ruta.atenuacion),
-        tramos: tramosDeRuta(ruta),
+        tramos: tramosReporte(ruta),
       })),
     })
   }, [exportar, mufa, rutas])
@@ -489,6 +557,7 @@ export function MufaSchematic({ datos, modo = "consulta", className }: MufaSchem
           oscuro={oscuro}
           activeTraceId={activeTraceId}
           alElegir={alElegirRuta}
+          alElegirHilo={alElegirHilo}
         />
       </div>
 
@@ -500,22 +569,22 @@ export function MufaSchematic({ datos, modo = "consulta", className }: MufaSchem
           ? "La edición desde el lienzo todavía no está disponible."
           : "Cargado desde el JSON de conectividad."}{" "}
         Ortogonal/Curvo cambia el dibujo de los empalmes. Ctrl + rueda para acercar, arrastre el
-        fondo para desplazarse. Un clic en una tarjeta de Empalmes recorre esa ruta; otro clic en
-        la misma la detiene.
+        fondo para desplazarse. Un clic en un bloque [+] abre sus hilos, o los buffers sin
+        conexión, y otro clic en [-] lo cierra. Un clic en una tarjeta de Empalmes recorre esa
+        ruta; otro clic en la misma la detiene.
       </footer>
     </div>
   )
 }
 
 function AvisosDatos({ avisos, oscuro }: { avisos: string[]; oscuro: boolean }) {
+  const texto = avisos.length === 1 ? avisos[0] : `${avisos.length} avisos: ${avisos[0]}`
   return (
-    <div className={`flex items-start gap-2 border-b px-4 py-2 text-xs ${oscuro ? "border-amber-400/30 bg-amber-500/10 text-amber-200" : "border-amber-300 bg-amber-50 text-amber-800"}`}>
-      <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-      <ul className="space-y-0.5">
-        {avisos.map((aviso) => (
-          <li key={aviso}>{aviso}</li>
-        ))}
-      </ul>
+    <div className={`flex min-w-0 items-center gap-2 border-b px-4 py-1.5 text-xs ${oscuro ? "border-amber-400/30 bg-amber-500/10 text-amber-200" : "border-amber-300 bg-amber-50 text-amber-800"}`}>
+      <AlertTriangle className="size-3.5 shrink-0" />
+      <p className="truncate" title={avisos.join("\n")}>
+        {texto}
+      </p>
     </div>
   )
 }
@@ -541,6 +610,7 @@ function ListaEmpalmes({
   oscuro,
   activeTraceId,
   alElegir,
+  alElegirHilo,
 }: {
   rutas: RutaEmpalme[]
   conexionDirecta: boolean
@@ -548,7 +618,22 @@ function ListaEmpalmes({
   oscuro: boolean
   activeTraceId: string | null
   alElegir: (clave: string) => void
+  alElegirHilo: (grupoId: string, clave: string) => void
 }) {
+  const [abiertas, setAbiertas] = useState<ReadonlySet<string>>(() => new Set())
+  useEffect(() => {
+    setAbiertas(new Set())
+  }, [rutas])
+
+  const alternarLista = (grupoId: string) => {
+    setAbiertas((actual) => {
+      const siguiente = new Set(actual)
+      if (siguiente.has(grupoId)) siguiente.delete(grupoId)
+      else siguiente.add(grupoId)
+      return siguiente
+    })
+  }
+
   return (
     <aside className={`flex w-96 shrink-0 flex-col border-l ${oscuro ? "border-slate-700 bg-slate-900" : "border-slate-200 bg-white"}`}>
       <h3 className={`flex items-center justify-between border-b px-4 py-2.5 text-[11px] font-semibold uppercase tracking-widest ${oscuro ? "border-slate-700 text-sky-300" : "border-slate-200 text-sky-700"}`}>
@@ -570,55 +655,97 @@ function ListaEmpalmes({
         <ul className={`flex-1 divide-y overflow-y-auto ${oscuro ? "divide-slate-800" : "divide-slate-200"}`}>
           {rutas.map((ruta) => {
             const activa = ruta.clave === activeTraceId
+            const grupo = ruta.tipo === "directa" && ruta.grupoId && ruta.miembros ? ruta : null
+            const abierta = grupo ? abiertas.has(grupo.grupoId!) : false
+            const claseTarjeta = activa
+              ? oscuro
+                ? "bg-sky-500/15 shadow-[inset_3px_0_0_0_#38bdf8]"
+                : "bg-sky-50 shadow-[inset_3px_0_0_0_#0284c7]"
+              : oscuro
+                ? "hover:bg-slate-800/80"
+                : "hover:bg-slate-50"
             return (
               <li key={ruta.clave}>
-                <button
-                  type="button"
-                  aria-pressed={activa}
-                  onClick={() => alElegir(ruta.clave)}
-                  title={activa ? "Detener el flujo de esta ruta" : "Ver el flujo de esta ruta"}
-                  className={`w-full px-4 py-3 text-left text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-400 ${
-                    activa
-                      ? oscuro
-                        ? "bg-sky-500/15 shadow-[inset_3px_0_0_0_#38bdf8]"
-                        : "bg-sky-50 shadow-[inset_3px_0_0_0_#0284c7]"
-                      : oscuro
-                        ? "hover:bg-slate-800/80"
-                        : "hover:bg-slate-50"
-                  }`}
-                >
-                  <div className="flex items-center gap-2">
-                    <span className={`rounded border px-1.5 py-0.5 text-[11px] font-semibold ${claseTitulo(ruta, oscuro)}`}>
-                      {tituloRuta(ruta)}
-                    </span>
-                    <span className={`ml-auto text-[11px] tabular-nums ${oscuro ? "text-amber-200" : "text-amber-700"}`}>
-                      {ruta.atenuacion} dB
-                    </span>
-                  </div>
-                  <dl className="mt-2 grid grid-cols-[4rem_1fr] gap-x-2 gap-y-1.5">
-                    {tramosDeRuta(ruta).map((tramo) => (
-                      <Fragment key={tramo.etiqueta}>
-                        <dt className={`pt-px text-[10px] font-semibold uppercase tracking-wider ${oscuro ? "text-slate-400" : "text-slate-500"}`}>
-                          {tramo.etiqueta}
-                        </dt>
-                        <dd
-                          className={`flex items-start gap-1.5 font-mono text-[11px] leading-snug ${
-                            tramo.etiqueta === "Divisor" || tramo.etiqueta === "Ruta"
-                              ? oscuro
-                                ? "text-sky-300"
-                                : "text-sky-700"
-                              : oscuro
-                                ? "text-slate-100"
-                                : "text-slate-800"
-                          }`}
-                        >
-                          {tramo.color && <PuntoHilo hex={tramo.color} oscuro={oscuro} />}
-                          <span>{tramo.texto}</span>
-                        </dd>
-                      </Fragment>
-                    ))}
-                  </dl>
-                </button>
+                <div className={`flex items-start ${claseTarjeta}`}>
+                  {grupo && (
+                    <button
+                      type="button"
+                      aria-expanded={abierta}
+                      aria-label={abierta ? "Cerrar el detalle del buffer" : "Abrir el detalle del buffer"}
+                      onClick={() => alternarLista(grupo.grupoId!)}
+                      className={`mt-3 ml-2 w-6 shrink-0 font-mono text-sm outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${oscuro ? "text-slate-200" : "text-slate-700"}`}
+                    >
+                      {abierta ? "▼" : "▶"}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    aria-pressed={activa}
+                    onClick={() => alElegir(ruta.clave)}
+                    title={activa ? "Detener el flujo de esta ruta" : "Ver el flujo de esta ruta"}
+                    className={`min-w-0 flex-1 py-3 pr-4 text-left text-xs outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-400 ${grupo ? "pl-1" : "px-4"}`}
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className={`min-w-0 rounded border px-1.5 py-0.5 text-[11px] font-semibold leading-snug whitespace-normal ${claseTitulo(ruta, oscuro)}`}>
+                        {tituloVisible(ruta)}
+                      </span>
+                      <span className={`ml-auto shrink-0 text-[11px] tabular-nums ${oscuro ? "text-amber-200" : "text-amber-700"}`}>
+                        {ruta.atenuacion} dB
+                      </span>
+                    </div>
+                    <dl className="mt-2 grid grid-cols-[4rem_1fr] gap-x-2 gap-y-1.5">
+                      {tramosDeRuta(ruta).map((tramo) => (
+                        <Fragment key={tramo.etiqueta}>
+                          <dt className={`pt-px text-[10px] font-semibold uppercase tracking-wider ${oscuro ? "text-slate-400" : "text-slate-500"}`}>
+                            {tramo.etiqueta}
+                          </dt>
+                          <dd
+                            className={`flex items-start gap-1.5 font-mono text-[11px] leading-snug ${
+                              tramo.etiqueta === "Divisor" || tramo.etiqueta === "Ruta"
+                                ? oscuro
+                                  ? "text-sky-300"
+                                  : "text-sky-700"
+                                : oscuro
+                                  ? "text-slate-100"
+                                  : "text-slate-800"
+                            }`}
+                          >
+                            {tramo.color && <PuntoHilo hex={tramo.color} oscuro={oscuro} />}
+                            <span>{tramo.texto}</span>
+                          </dd>
+                        </Fragment>
+                      ))}
+                    </dl>
+                  </button>
+                </div>
+                {grupo && abierta && (
+                  <ul className={`border-t ${oscuro ? "border-slate-800 bg-slate-950/40" : "border-slate-100 bg-slate-50"}`}>
+                    {grupo.miembros!.map((miembro) => {
+                      const hiloActivo = activeTraceId === miembro.clave
+                      return (
+                        <li key={miembro.clave}>
+                          <button
+                            type="button"
+                            aria-pressed={hiloActivo}
+                            onClick={() => alElegirHilo(grupo.grupoId!, miembro.clave)}
+                            className={`flex w-full items-center gap-2 px-4 py-1.5 text-left font-mono text-[11px] outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-sky-400 ${
+                              hiloActivo
+                                ? oscuro
+                                  ? "bg-sky-500/15 text-sky-100"
+                                  : "bg-sky-100 text-sky-900"
+                                : oscuro
+                                  ? "text-slate-200 hover:bg-slate-800"
+                                  : "text-slate-700 hover:bg-white"
+                            }`}
+                          >
+                            <PuntoHilo hex={miembro.color.hex} oscuro={oscuro} />
+                            H{miembro.numeroOrigen} → H{miembro.numeroDestino}
+                          </button>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                )}
               </li>
             )
           })}
